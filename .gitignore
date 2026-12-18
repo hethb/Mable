@@ -1,0 +1,12 @@
+node_modules
+dist
+.env
+.env.local
+# copied from node_modules by scripts/copy-models.mjs
+public/models
+public/wasm
+# never commit footage or faces of real people
+*.mp4
+*.mov
+*.webm
+test-media
