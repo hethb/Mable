@@ -24,6 +24,7 @@ video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .tap { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: 0; }
 .tap:focus-visible { outline-offset: -4px; }
 .boxes i { position: absolute; border: 2px solid #fff9; border-radius: 10px; }
+.boxes i.dim { border: 1px dashed #fff9; }
 .boxes i.known { border-color: var(--blush); border-width: 3px; }
 .boxes b { position: absolute; left: 0; bottom: 100%; padding: 0 6px; background: #34143fdd; color: #fff; font: 13px/1.5 'Atkinson Hyperlegible', sans-serif; border-radius: 6px; white-space: nowrap; }
 .start { padding: 40px 24px; display: grid; gap: 14px; width: min(440px, 100%); }
@@ -49,8 +50,8 @@ video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .ask { display: flex; gap: 10px; padding: 12px 16px; }
 
 .panel { flex: 1; background: var(--bg); }
-nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); background: var(--soft); }
-nav button { border: 0; border-bottom: 4px solid transparent; border-radius: 0; padding: 0 4px; min-height: 52px; }
+nav { display: flex; background: var(--soft); }
+nav button { border: 0; border-bottom: 4px solid transparent; border-radius: 0; padding: 0 4px; min-height: 52px; flex: 1 1 auto; font-size: 15px; white-space: nowrap; }
 nav [aria-pressed=true] { border-color: var(--rose); color: var(--rose); }
 .body, .body form { display: grid; gap: 14px; align-content: start; }
 .body { padding: 20px 16px calc(28px + env(safe-area-inset-bottom)); max-width: 640px; }
@@ -68,6 +69,9 @@ nav [aria-pressed=true] { border-color: var(--rose); color: var(--rose); }
 .list img, .who-head img { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; flex: none; }
 .list .wide { width: 84px; border-radius: 10px; }
 .list button { min-height: 44px; padding: 0 10px; border-color: var(--line); font-size: 15px; }
+.things { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; }
+.things li { padding: 2px 10px; border-radius: 8px; background: var(--soft); font-size: 15px; }
+.score { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
 .who-head { display: flex; gap: 14px; align-items: center; }
 .log li { padding: 8px 0; }
 .log span { display: inline-block; min-width: 5em; opacity: .75; }

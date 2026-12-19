@@ -1,8 +1,8 @@
 import { createStore, del, get, set } from 'idb-keyval';
-import type { DetectedObject, LogEvent, Person, Settings, Sighting } from './types';
+import type { DetectedObject, Fact, LogEvent, Person, Place, Settings, Sighting } from './types';
 import { uid } from './types';
 import { distance, FaceTracker, type NamedFace } from './faces';
-import { describePlace, friendly, guessRoom, isPortable, remember, whereText } from './memory';
+import { describePlace, friendly, guessRoom, isPortable, learn, NOTE_SCORE, recent, remember, unlearn, usualPlace, whereText, type Seen } from './memory';
 import { answerLocally, describePerson, needsHelp, type Answer, type AskContext } from './answer';
 import * as vision from './vision';
 import * as voice from './voice';
@@ -12,20 +12,26 @@ export interface State {
   phase: 'idle' | 'loading' | 'running'; message: string; error: string; source: 'camera' | 'video' | null;
   paused: boolean; aspect: number; faces: NamedFace[]; objects: DetectedObject[]; present: Person[]; unknownFace: boolean;
   listening: boolean; heard: string; thinking: boolean; answer: Answer | null;
-  people: Person[]; sightings: Sighting[]; events: LogEvent[]; settings: Settings;
+  /** Short-term memory */ sightings: Sighting[]; events: LogEvent[];
+  /** Long-term memory */ people: Person[]; places: Place[]; facts: Fact[];
+  /** Claude's reading of the last frame sent, when AI is on. */ scene: { text: string; things: string[]; ts: number } | null;
+  settings: Settings;
   cloudAvailable: boolean; cloudError: string; objectsReady: boolean;
 }
 
 const FACE_EVERY = 500;
 const OBSERVE_EVERY = 12_000;
 const ANSWER_FOR = 20_000;
+const MOMENT_EVERY = 120_000;
+/** Seeing pills in someone's hand doesn't mean a dose was taken, so it is never written down as if it was. */
+const MEDICATION = /\b(pills?|medicines?|medications?|meds|tablets?|dose|capsules?|insulin)\b/i;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const db = createStore('mable', 'kv');
 
 class Engine {
   state: State = {
     phase: 'idle', message: '', error: '', source: null, paused: false, aspect: 16 / 9, faces: [], objects: [], present: [], unknownFace: false,
-    listening: false, heard: '', thinking: false, answer: null, people: [], sightings: [], events: [],
+    listening: false, heard: '', thinking: false, answer: null, people: [], sightings: [], events: [], places: [], facts: [], scene: null,
     settings: { wearer: '', caregiver: '', phone: '', cloud: false, speak: true, boxes: true }, cloudAvailable: false, cloudError: '', objectsReady: false,
   };
   readonly recorder = new Recorder();
@@ -45,13 +51,22 @@ class Engine {
   subscribe = (f: () => void) => { this.subs.add(f); return () => void this.subs.delete(f); };
   snapshot = () => this.state;
   private patch(p: Partial<State>) { this.state = { ...this.state, ...p }; this.subs.forEach((f) => f()); }
-  private save(...keys: ('people' | 'sightings' | 'events' | 'settings')[]) {
+  private save(...keys: ('people' | 'sightings' | 'events' | 'places' | 'facts' | 'settings')[]) {
     for (const k of keys) set(k, this.state[k], db).catch((e) => console.warn('Could not save', k, e));
   }
 
   async boot() {
-    const [people, sightings, events, settings] = await Promise.all(['people', 'sightings', 'events', 'settings'].map((k) => get(k, db).catch(() => undefined)));
-    this.patch({ people: people ?? [], sightings: sightings ?? [], events: events ?? [], settings: { ...this.state.settings, ...settings } });
+    const [people = [], sightings = [], events = [], places, facts = [], settings] = await Promise.all([
+      get<Person[]>('people', db), get<Sighting[]>('sightings', db), get<LogEvent[]>('events', db), get<Place[]>('places', db), get<Fact[]>('facts', db), get<Settings>('settings', db),
+    ].map((p) => p.catch(() => undefined))) as [Person[]?, Sighting[]?, LogEvent[]?, Place[]?, Fact[]?, Settings?];
+    this.patch({
+      // Data saved before long-term memory existed is carried into it once, before the old rows fade.
+      people: people.map((p) => ({ ...p, lastSeen: p.lastSeen ?? events.find((e) => e.personId === p.id)?.ts })),
+      places: places ?? [...sightings].reverse().reduce(learn, [] as Place[]),
+      sightings, events, facts, settings: { ...this.state.settings, ...settings },
+    });
+    if (!places) this.save('people', 'places');
+    this.fade();
     const status = await fetch('/api/status').then((r) => r.json()).catch(() => null);
     this.patch({ cloudAvailable: status?.cloud === true });
   }
@@ -105,11 +120,11 @@ class Engine {
     if (this.video) { this.video.pause(); if (this.video.src) URL.revokeObjectURL(this.video.src); this.video.removeAttribute('src'); this.video.srcObject = null; this.video.load(); }
     this.video = null;
     this.tracker.reset(); this.lastLabels.clear(); this.lastPrint = null; this.strangerFrames = 0;
-    this.patch({ phase: 'idle', source: null, paused: false, faces: [], objects: [], present: [], unknownFace: false, message: '', error: '' });
+    this.patch({ phase: 'idle', source: null, paused: false, faces: [], objects: [], present: [], unknownFace: false, scene: null, message: '', error: '' });
   }
   togglePause() {
     this.tracker.reset(); this.lastLabels.clear(); this.strangerFrames = 0;
-    this.patch({ paused: !this.state.paused, faces: [], objects: [], present: [], unknownFace: false });
+    this.patch({ paused: !this.state.paused, faces: [], objects: [], present: [], unknownFace: false, scene: null });
   }
 
   /* Watching --------------------------------------------------------------- */
@@ -134,8 +149,13 @@ class Engine {
     const detected = await vision.detectFaces(frame);
     if (run !== this.run || this.state.paused) return;
     const now = Date.now();
+    const up = this.tracker.update(detected, this.state.people, now);
+    const moved = new Set([...up.arrived, ...up.left].map((p) => p.id));
+    if (moved.size) {
+      this.patch({ people: this.state.people.map((p) => (moved.has(p.id) ? { ...p, lastSeen: now } : p)) });
+      this.save('people');
+    }
     const { people } = this.state;
-    const up = this.tracker.update(detected, people, now);
     for (const p of up.arrived) this.log('arrived', p.name, p.id, now);
     for (const p of up.left) this.log('left', p.name, p.id, now);
     const stranger = up.faces.some((f) => !f.person && f.box.h > 0.15);
@@ -148,16 +168,33 @@ class Engine {
     void this.observe(now);
   }
   private noteObjects(objects: DetectedObject[], frame: HTMLCanvasElement, now: number) {
-    const portable = objects.filter((o) => isPortable(o.label) && o.score >= 0.5);
+    const portable = objects.filter((o) => isPortable(o.label) && o.score >= NOTE_SCORE);
     // Two looks in a row, so a single misread frame is never remembered.
     const steady = portable.filter((o) => this.lastLabels.has(o.label));
     this.lastLabels = new Set(portable.map((o) => o.label));
     if (!steady.length) return;
     const room = guessRoom(objects);
-    let list = this.state.sightings;
-    for (const o of steady) list = remember(list, { item: friendly(o.label), place: describePlace(o, objects), room, thumb: vision.thumb(frame, o.box), source: 'device' }, now);
-    this.patch({ sightings: list });
+    this.note(steady.map((o) => ({ item: friendly(o.label), place: describePlace(o, objects), room, thumb: vision.thumb(frame, o.box), source: 'device' })), now);
+  }
+  /** Every sighting goes into short-term memory, and its place into long-term. */
+  private note(seen: Seen[], now: number) {
+    let { sightings, places } = this.state;
+    for (const s of seen) {
+      if (!s.item.trim()) continue;
+      sightings = remember(sightings, s, now);
+      places = learn(places, sightings[0]);
+    }
+    const learned = places !== this.state.places;
+    this.patch({ sightings: recent(sightings, now), places });
     this.save('sightings');
+    if (learned) this.save('places');
+  }
+  /** Lets go of short-term memories that are too old. What matters from them is already in long-term. */
+  private fade(now = Date.now()) {
+    const sightings = recent(this.state.sightings, now), events = recent(this.state.events, now);
+    if (sightings.length === this.state.sightings.length && events.length === this.state.events.length) return;
+    this.patch({ sightings, events });
+    this.save('sightings', 'events');
   }
   private get cloud() { return this.state.cloudAvailable && this.state.settings.cloud; }
   private async observe(now: number) {
@@ -169,13 +206,16 @@ class Engine {
     this.lastObserve = now; this.lastPrint = print;
     const run = this.run;
     try {
-      const r: { room: string; items: { item: string; place: string }[] } = await this.post('/api/observe', { image: frame.toDataURL('image/jpeg', 0.8) });
+      const last = this.state.events.find((e) => e.type === 'moment');
+      const r: { room: string; items: { item: string; place: string }[]; scene: string; things: string[]; activity: string } = await this.post('/api/observe', {
+        image: frame.toDataURL('image/jpeg', 0.8), previous: last && now - last.ts < 3_600_000 ? last.text : '',
+      });
       if (run !== this.run || this.state.paused) return;
-      let list = this.state.sightings;
       const pic = vision.thumb(frame);
-      for (const i of r.items.slice(0, 12)) list = remember(list, { ...i, room: r.room.toLowerCase(), thumb: pic, source: 'cloud' }, now);
-      this.patch({ sightings: list, cloudError: '' });
-      this.save('sightings');
+      this.note(r.items.slice(0, 12).map((i) => ({ ...i, room: r.room.toLowerCase(), thumb: pic, source: 'cloud' })), now);
+      this.patch({ scene: { text: r.scene, things: r.things.slice(0, 40), ts: now }, cloudError: '' });
+      const did = r.activity.trim().replace(/\.$/, '');
+      if (did && did !== last?.text && !MEDICATION.test(did) && (!last || now - last.ts > MOMENT_EVERY)) this.log('moment', did, undefined, now);
     } catch { this.patch({ cloudError: "AI memory isn't responding. On-device recognition is still running." }); }
   }
   private async post(url: string, body: unknown) {
@@ -184,7 +224,7 @@ class Engine {
     return r.json();
   }
   private log(type: LogEvent['type'], text: string, personId?: string, ts = Date.now()) {
-    this.patch({ events: [{ id: uid(), ts, type, text, personId }, ...this.state.events].slice(0, 500) });
+    this.patch({ events: [{ id: uid(), ts, type, text, personId }, ...recent(this.state.events, ts)].slice(0, 500) });
     this.save('events');
     this.recorder.mark(`${type}: ${text}`);
   }
@@ -210,10 +250,11 @@ class Engine {
     const q = question.trim();
     if (!q) return;
     const id = ++this.askId;
+    this.fade();
     this.log(needsHelp(q) ? 'help' : 'asked', q);
     const s = this.state;
     const ctx: AskContext = {
-      now: Date.now(), settings: s.settings, people: s.people, present: s.present, sightings: s.sightings, events: s.events,
+      now: Date.now(), settings: s.settings, people: s.people, present: s.present, sightings: s.sightings, events: s.events, places: s.places, facts: s.facts,
       inView: [...new Set(s.objects.map((o) => friendly(o.label)).filter((l) => l !== 'person'))], unknownFace: s.unknownFace,
     };
     const local = answerLocally(q, ctx);
@@ -233,9 +274,16 @@ class Engine {
     const at = (ts: number) => `${Math.round((c.now - ts) / 60_000)} min ago`;
     return {
       now: new Date(c.now).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' }), wearer: c.settings.wearer, caregiver: c.settings.caregiver,
-      people: c.people.map(({ name, relation, note }) => ({ name, relation, note })), present: c.present.map((p) => p.name), unknownPersonInView: c.unknownFace,
-      sightings: c.sightings.slice(0, 80).map((s) => ({ item: s.item, where: whereText(s), seen: at(s.ts) })),
-      events: c.events.slice(0, 60).map((e) => ({ type: e.type, text: e.text, when: at(e.ts) })),
+      present: c.present.map((p) => p.name), unknownPersonInView: c.unknownFace,
+      shortTerm: {
+        sightings: c.sightings.slice(0, 80).map((s) => ({ item: s.item, where: whereText(s), seen: at(s.ts) })),
+        events: c.events.slice(0, 60).map((e) => ({ type: e.type, text: e.text, when: at(e.ts) })),
+      },
+      longTerm: {
+        people: c.people.map(({ name, relation, note, lastSeen }) => ({ name, relation, note, lastSeen: lastSeen && at(lastSeen) })),
+        usualPlaces: [...new Set(c.places.map((p) => p.item))].slice(0, 80).map((item) => usualPlace(c.places, item)!).map((u) => ({ item: u.item, where: u.where, daysSeenThere: u.days, lastSeen: at(u.ts) })),
+        facts: c.facts.map(({ topic, text }) => ({ topic, text })),
+      },
     };
   }
   private show(answer: Answer, say = true) {
@@ -278,8 +326,9 @@ class Engine {
     return { descriptors, thumb: pic };
   }
   savePerson(p: Omit<Person, 'id'> & { id?: string }) {
-    const person = { ...p, id: p.id ?? uid() };
-    const known = this.state.people.some((x) => x.id === person.id);
+    const known = this.state.people.find((x) => x.id === p.id);
+    // They may have been seen again while the form was open.
+    const person = { ...p, id: p.id ?? uid(), lastSeen: known?.lastSeen };
     this.patch({ people: known ? this.state.people.map((x) => (x.id === person.id ? person : x)) : [...this.state.people, person] });
     this.save('people');
   }
@@ -288,7 +337,15 @@ class Engine {
     this.tracker.present.delete(id);
     this.save('people');
   }
-  removeSighting(id: string) { this.patch({ sightings: this.state.sightings.filter((s) => s.id !== id) }); this.save('sightings'); }
+  removeSighting(id: string) {
+    const s = this.state.sightings.find((x) => x.id === id);
+    if (!s) return;
+    this.patch({ sightings: this.state.sightings.filter((x) => x !== s), places: unlearn(this.state.places, s) });
+    this.save('sightings', 'places');
+  }
+  removeItem(item: string) { this.patch({ places: this.state.places.filter((p) => p.item !== item) }); this.save('places'); }
+  addFact(topic: string, text: string) { this.patch({ facts: [...this.state.facts, { id: uid(), topic: topic.trim(), text: text.trim() }] }); this.save('facts'); }
+  removeFact(id: string) { this.patch({ facts: this.state.facts.filter((f) => f.id !== id) }); this.save('facts'); }
   setSettings(s: Partial<Settings>) {
     this.patch({ settings: { ...this.state.settings, ...s } });
     if (s.speak === false) voice.hush();
@@ -296,8 +353,8 @@ class Engine {
   }
   async eraseAll() {
     this.halt();
-    await Promise.all(['people', 'sightings', 'events'].map((k) => del(k, db)));
-    this.patch({ people: [], sightings: [], events: [], answer: null });
+    await Promise.all(['people', 'sightings', 'events', 'places', 'facts'].map((k) => del(k, db)));
+    this.patch({ people: [], sightings: [], events: [], places: [], facts: [], answer: null });
   }
 }
 

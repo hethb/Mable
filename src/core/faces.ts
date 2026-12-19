@@ -27,14 +27,14 @@ export function matchFace(descriptor: number[], people: Person[]): { person: Per
   return { person: best.p, d: best.d };
 }
 
-export interface NamedFace extends DetectedFace { person: Person | null }
+export interface NamedFace extends DetectedFace { person: Person | null; /** Distance to the match; lower is closer. */ d?: number }
 /** Names each face. A person can only be one face per frame, so the closest one wins. */
 export function nameFaces(detected: DetectedFace[], people: Person[]): NamedFace[] {
   const matches = detected.map((f) => matchFace(f.descriptor, people));
   return detected.map((f, i) => {
     const m = matches[i];
     const beaten = m && matches.some((o, j) => j !== i && o?.person.id === m.person.id && (o.d < m.d || (o.d === m.d && j < i)));
-    return { ...f, person: m && !beaten ? m.person : null };
+    return { ...f, ...(m && !beaten ? { person: m.person, d: m.d } : { person: null }) };
   });
 }
 export interface TrackUpdate { faces: NamedFace[]; arrived: Person[]; announce: Person[]; left: Person[] }

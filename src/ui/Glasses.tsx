@@ -19,7 +19,7 @@ export function Glasses() {
         <div className="lens" style={{ aspectRatio: s.aspect, ['--ar' as string]: s.aspect }} hidden={s.phase === 'idle'}>
           <video ref={video} playsInline muted />
           {on && s.settings.boxes && <div className="boxes" aria-hidden>
-            {s.objects.filter((o) => isPortable(o.label)).map((o, i) => <i key={i} style={place(o.box)}><b>{friendly(o.label)}</b></i>)}
+            {s.objects.map((o, i) => <i key={i} className={isPortable(o.label) ? '' : 'dim'} style={place(o.box)}><b>{friendly(o.label)} {Math.round(o.score * 100)}%</b></i>)}
             {s.faces.map((f, i) => <i key={`f${i}`} className={f.person ? 'known' : 'face'} style={place(f.box)}><b>{f.person?.name ?? 'Not saved'}</b></i>)}
           </div>}
           {on && <button className="tap" onClick={() => engine.tap()} aria-label={s.listening ? 'Stop listening' : 'Tap the glasses to ask a question'} />}

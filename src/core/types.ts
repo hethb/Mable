@@ -6,12 +6,19 @@ export interface Person {
   /** 128-number face signatures. Photos themselves are not needed for matching. */
   descriptors: number[][];
   thumb?: string;
+  lastSeen?: number;
 }
+/** Long-term: somewhere an item has been, and on which days. Pictures are only kept short-term. */
+export interface Place { id: string; item: string; place: string; room: string; days: string[]; ts: number }
+/** Long-term: something the caregiver wants remembered. `topic` is the word or phrase that brings it up. */
+export interface Fact { id: string; topic: string; text: string }
+
+/** Short-term. */
 export interface Sighting {
   id: string; item: string; place: string; room: string;
   ts: number; thumb?: string; source: 'device' | 'cloud';
 }
-export interface LogEvent { id: string; ts: number; type: 'arrived' | 'left' | 'asked' | 'help'; text: string; personId?: string }
+export interface LogEvent { id: string; ts: number; type: 'arrived' | 'left' | 'asked' | 'help' | 'moment'; text: string; personId?: string }
 
 export interface DetectedFace { box: Box; descriptor: number[] }
 export interface DetectedObject { box: Box; label: string; score: number }

@@ -22,7 +22,7 @@ export async function loadModels(onStep: (msg: string) => void): Promise<{ objec
     const { FilesetResolver, ObjectDetector } = await import('@mediapipe/tasks-vision');
     const files = await FilesetResolver.forVisionTasks('/wasm');
     const modelAssetPath = OBJECT_MODEL;
-    const make = (delegate: 'GPU' | 'CPU') => ObjectDetector.createFromOptions(files, { baseOptions: { modelAssetPath, delegate }, runningMode: 'IMAGE', scoreThreshold: 0.35, maxResults: 12 });
+    const make = (delegate: 'GPU' | 'CPU') => ObjectDetector.createFromOptions(files, { baseOptions: { modelAssetPath, delegate }, runningMode: 'IMAGE', scoreThreshold: 0.35, maxResults: 25 });
     // Faces still work without this model (if its download failed during npm install).
     objects = await make('GPU').catch(() => make('CPU')).catch((e) => { console.warn('Object detection unavailable', e); return null; });
   }

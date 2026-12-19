@@ -1,4 +1,4 @@
-import type { Box, DetectedObject, Sighting } from './types';
+import type { Box, DetectedObject, Place, Sighting } from './types';
 import { uid } from './types';
 
 const PORTABLE = new Set(['cell phone', 'remote', 'book', 'cup', 'bottle', 'handbag', 'backpack', 'umbrella', 'scissors', 'laptop', 'wine glass', 'bowl', 'suitcase', 'toothbrush', 'hair drier']);
@@ -12,6 +12,11 @@ const ROOMS: [string, string[]][] = [
 ];
 const MAX_SIGHTINGS = 400;
 const SETTLE = 60_000;
+const MAX_PLACES = 600;
+const MAX_DAYS = 30;
+/** Surer than this, twice in a row, and an object is remembered. */
+export const NOTE_SCORE = 0.5;
+export const SHORT_TERM_DAYS = 3;
 
 export const isPortable = (label: string) => PORTABLE.has(label);
 export const friendly = (label: string) => (label === 'cell phone' ? 'phone' : label);
@@ -70,4 +75,58 @@ export function ago(ts: number, now: number): string {
   if (h < 24) return `about ${h} hour${h === 1 ? '' : 's'} ago`;
   const d = Math.round(h / 24);
   return d === 1 ? 'yesterday' : `${d} days ago`;
+}
+
+/** What memory does with a detection, for the tester. */
+export function explain(o: DetectedObject, all: DetectedObject[]): string {
+  if (isPortable(o.label)) {
+    if (o.score < NOTE_SCORE) return 'Not sure enough to remember';
+    const where = whereText({ place: describePlace(o, all), room: guessRoom(all) });
+    return `Short-term memory${where ? `: ${where}` : ', place unclear'}`;
+  }
+  if (LANDMARKS[o.label] || ROOMS.some(([, clues]) => clues.includes(o.label))) return 'Helps tell where things are';
+  return 'Seen, not remembered';
+}
+
+/* Short-term to long-term --------------------------------------------------- */
+
+export const dayOf = (ts: number) => new Date(ts).toDateString();
+
+/** Drops whatever short-term memory has outgrown. */
+export const recent = <T extends { ts: number }>(list: T[], now: number) => list.filter((x) => now - x.ts < SHORT_TERM_DAYS * 86_400_000);
+
+const samePlace = (p: Place, s: Sighting) => p.item === s.item && p.place === s.place && p.room === s.room;
+
+/** Files a sighting under long-term places, newest first. Returns the same list when there is nothing new to save. */
+export function learn(places: Place[], s: Sighting): Place[] {
+  if (!s.place && !s.room) return places;
+  const prev = places.find((p) => samePlace(p, s));
+  const day = dayOf(s.ts);
+  if (prev && prev.days.includes(day) && s.ts - prev.ts < SETTLE) return places;
+  const next: Place = prev
+    ? { ...prev, ts: Math.max(prev.ts, s.ts), days: prev.days.includes(day) ? prev.days : [...prev.days, day].slice(-MAX_DAYS) }
+    : { id: uid(), item: s.item, place: s.place, room: s.room, days: [day], ts: s.ts };
+  return [next, ...places.filter((p) => p !== prev)].sort((a, b) => b.ts - a.ts).slice(0, MAX_PLACES);
+}
+
+/** Takes back a mistaken sighting, so it can't live on as a long-term place. */
+export const unlearn = (places: Place[], s: Sighting) => places
+  .map((p) => (samePlace(p, s) ? { ...p, days: p.days.filter((d) => d !== dayOf(s.ts)) } : p))
+  .filter((p) => p.days.length);
+
+export interface Usual { item: string; where: string; days: number; ts: number; /** Seen there on two or more days. Otherwise it is just the last known place. */ habit: boolean }
+
+/** Where an item usually is: the same spot on several days, else the same room, else wherever it was last. */
+export function usualPlace(places: Place[], item: string): Usual | null {
+  const mine = places.filter((p) => p.item === item).sort((a, b) => b.ts - a.ts);
+  if (!mine.length) return null;
+  const most = <T extends { days: number }>(xs: T[]) => [...xs].sort((a, b) => b.days - a.days)[0] as T | undefined;
+  const spot = most(mine.map((p) => ({ item, where: whereText(p), days: p.days.length, ts: p.ts, habit: true })));
+  if (spot && spot.days > 1) return spot;
+  const room = most([...new Set(mine.map((p) => p.room).filter(Boolean))].map((r) => {
+    const here = mine.filter((p) => p.room === r);
+    return { item, where: `in the ${r}`, days: new Set(here.flatMap((p) => p.days)).size, ts: here[0].ts, habit: true };
+  }));
+  if (room && room.days > 1) return room;
+  return { item, where: whereText(mine[0]), days: 1, ts: mine[0].ts, habit: false };
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { engine } from '../core/engine';
+import { ago } from '../core/memory';
 import type { Person } from '../core/types';
 import { useEngine } from './App';
 
@@ -43,7 +44,7 @@ export function People() {
     {people.length ? <ul className="list">{people.map((p) => (
       <li key={p.id}>
         {p.thumb && <img src={p.thumb} alt="" />}
-        <div><b>{p.name}</b><span>{[p.relation, present.includes(p) && 'here now'].filter(Boolean).join(', ')}</span></div>
+        <div><b>{p.name}</b><span>{[p.relation, present.includes(p) ? 'here now' : p.lastSeen && `seen ${ago(p.lastSeen, Date.now())}`].filter(Boolean).join(', ')}</span></div>
         <button onClick={() => setDraft(p)}>Edit</button>
         <button onClick={() => engine.removePerson(p.id)} aria-label={`Remove ${p.name}`}>Remove</button>
       </li>))}</ul>

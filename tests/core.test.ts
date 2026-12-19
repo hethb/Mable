@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FaceTracker, matchFace, nameFaces } from '../src/core/faces';
-import { describePlace, guessRoom, remember, whereText } from '../src/core/memory';
+import { describePlace, explain, guessRoom, learn, recent, remember, unlearn, usualPlace, whereText } from '../src/core/memory';
 import { answerLocally, type AskContext } from '../src/core/answer';
 import { bandPower, Recorder, SimulatedEar } from '../src/core/signal';
 import type { DetectedObject, Person, Sighting } from '../src/core/types';
@@ -12,7 +12,7 @@ const anna = person('Anna', 0, 'Daughter');
 const obj = (label: string, x: number, y: number, w: number, h: number): DetectedObject => ({ label, score: 0.9, box: { x, y, w, h } });
 const now = new Date('2026-12-16T15:00:00').getTime();
 const ctx = (p: Partial<AskContext> = {}): AskContext => ({
-  now, people: [anna], present: [], sightings: [], events: [], inView: [], unknownFace: false,
+  now, people: [anna], present: [], sightings: [], events: [], places: [], facts: [], inView: [], unknownFace: false,
   settings: { wearer: 'Rose', caregiver: 'Sam', phone: '555-0100', cloud: false, speak: false, boxes: true }, ...p,
 });
 const saw = (item: string, place: string, minsAgo: number, room = ''): Sighting => ({ id: item, item, place, room, ts: now - minsAgo * 60_000, source: 'cloud' });
@@ -61,6 +61,42 @@ describe('memory', () => {
   it('does not repeat the room', () => expect(whereText({ place: 'on the kitchen counter', room: 'kitchen' })).toBe('on the kitchen counter'));
 });
 
+const DAY = 86_400_000;
+const daysAgo = (item: string, place: string, d: number, room = ''): Sighting => saw(item, place, d * 1440, room);
+
+describe('short-term to long-term', () => {
+  it('fades short-term memory after three days', () => expect(recent([saw('phone', 'a', 5), daysAgo('cup', 'b', 2), daysAgo('book', 'c', 4)], now).map((s) => s.item)).toEqual(['phone', 'cup']));
+  it('learns a usual place from separate days, not from one long look', () => {
+    let p = learn([], daysAgo('keys', 'on the hook', 2, 'hall'));
+    p = learn(p, { ...daysAgo('keys', 'on the hook', 2, 'hall'), ts: now - 2 * DAY + 120_000 });
+    expect(usualPlace(p, 'keys')).toMatchObject({ habit: false, days: 1 });
+    p = learn(p, daysAgo('keys', 'on the hook', 1, 'hall'));
+    p = learn(p, saw('keys', 'on the couch', 5, 'living room'));
+    expect(usualPlace(p, 'keys')).toMatchObject({ habit: true, days: 2, where: 'on the hook, in the hall' });
+  });
+  it('falls back to the room when the spot varies', () => {
+    const p = [daysAgo('cup', 'by the sink', 2, 'kitchen'), daysAgo('cup', 'on the counter', 1, 'kitchen')].reduce(learn, []);
+    expect(usualPlace(p, 'cup')).toMatchObject({ habit: true, where: 'in the kitchen' });
+  });
+  it('skips saving when nothing changed, and ignores unclear places', () => {
+    const p = learn([], saw('cup', 'on the table', 1));
+    expect(learn(p, { ...saw('cup', 'on the table', 1), ts: now - 59_000 })).toBe(p);
+    expect(learn(p, saw('book', '', 1))).toBe(p);
+  });
+  it('takes back a mistaken sighting', () => {
+    const p = [daysAgo('cup', 'on the bed', 1), saw('cup', 'on the bed', 1)].reduce(learn, []);
+    expect(unlearn(p, saw('cup', 'on the bed', 1))[0].days).toHaveLength(1);
+    expect(unlearn(learn([], saw('cup', 'on the bed', 1)), saw('cup', 'on the bed', 1))).toEqual([]);
+  });
+  it('explains what it does with each detection', () => {
+    const table = obj('dining table', 0, 0.5, 1, 0.5), cup = obj('cup', 0.4, 0.5, 0.1, 0.1), all = [table, cup];
+    expect(explain(cup, all)).toBe('Short-term memory: on the table');
+    expect(explain({ ...cup, score: 0.4 }, all)).toContain('Not sure');
+    expect(explain(table, all)).toContain('Helps');
+    expect(explain(obj('dog', 0, 0, 1, 1), all)).toContain('not remembered');
+  });
+});
+
 describe('answers', () => {
   const ask = (q: string, p?: Partial<AskContext>) => answerLocally(q, ctx(p))?.text;
   it('finds things, through other names too', () => {
@@ -80,6 +116,31 @@ describe('answers', () => {
     const events = [{ id: '1', ts: now - 3_600_000, type: 'arrived' as const, text: 'Anna', personId: 'Anna' }];
     expect(ask('who visited today', { events })).toBe("Today you've seen Anna.");
     expect(ask('where is my daughter', { events })).toContain('about 1 hour ago');
+  });
+  it('prefers recent sightings, then facts, then usual places', () => {
+    const places = [daysAgo('keys', 'on the hook', 9), daysAgo('keys', 'on the hook', 8), daysAgo('wallet', 'on the desk', 6)].reduce(learn, []);
+    const facts = [{ id: 'f', topic: 'passport', text: 'Your passport is in the desk drawer.' }];
+    expect(ask('where are my keys', { places, sightings: [saw('keys', 'on the couch', 5)] })).toContain('on the couch');
+    expect(ask('where are my keys', { places })).toBe("I haven't seen your keys lately, but the usual place is on the hook.");
+    expect(ask('where is my wallet', { places })).toBe('I last saw your wallet on the desk, 6 days ago. It may have moved.');
+    expect(ask('where is my passport', { facts })).toBe('Your passport is in the desk drawer.');
+    expect(ask('tell me about my passport', { facts })).toBe('Your passport is in the desk drawer.');
+  });
+  it('knows people by name, but never names the person in view from a question', () => {
+    expect(ask('who is Anna?')).toBe('Anna is your daughter.');
+    expect(ask('who is this, is she my daughter?', { unknownFace: true })).toContain("don't know this person");
+    expect(ask('who is the president')).toBeUndefined();
+    expect(ask('where is Anna', { people: [{ ...anna, lastSeen: now - 10 * DAY }] })).toContain('10 days ago');
+  });
+  it('recaps today and yesterday separately', () => {
+    const events = [
+      { id: '1', ts: now - 3_600_000, type: 'moment' as const, text: 'made tea' },
+      { id: '2', ts: now - DAY, type: 'arrived' as const, text: 'Anna', personId: 'Anna' },
+    ];
+    expect(ask('what did I do today?', { events })).toBe('Today: Around 2:00 PM you made tea.');
+    expect(ask('what happened yesterday', { events })).toBe('Yesterday: You saw Anna.');
+    expect(ask('who visited yesterday', { events })).toBe('Yesterday you saw Anna.');
+    expect(ask('who visited today', { events })).toContain("haven't seen anyone");
   });
   it('never says a dose was taken', () => expect(ask('did I take my pills?', { sightings: [saw('pills', 'on the sink', 2)] })).toContain('check with Sam'));
   it('puts help first', () => { for (const q of ["I'm lost", 'I’ve fallen', 'help me']) expect(answerLocally(q, ctx())?.help).toBe(true); expect(answerLocally('I lost my phone', ctx())?.help).toBeUndefined(); });

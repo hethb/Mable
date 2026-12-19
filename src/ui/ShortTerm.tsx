@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { engine } from '../core/engine';
-import { ago, whereText } from '../core/memory';
+import { ago, SHORT_TERM_DAYS, whereText } from '../core/memory';
 import { useEngine } from './App';
 
-const VERB = { arrived: 'Saw', left: 'No longer in view:', asked: 'Asked', help: 'Asked for help' };
+const VERB = { arrived: 'Saw', left: 'No longer in view:', asked: 'Asked', help: 'Asked for help', moment: 'You' };
 
-export function Memory() {
+export function ShortTerm() {
   const { sightings, events } = useEngine();
   const [q, setQ] = useState('');
   const [, tick] = useState(0);
@@ -14,6 +14,7 @@ export function Memory() {
   const things = sightings.filter((s) => `${s.item} ${whereText(s)}`.includes(m)).slice(0, 60);
   const log = events.filter((e) => e.text.toLowerCase().includes(m)).slice(0, 60);
   return <>
+    <p>The last {SHORT_TERM_DAYS} days. Older entries fade, but people and usual places stay in long-term memory.</p>
     <input id="search" type="search" placeholder="Search things and moments" aria-label="Search" value={q} onChange={(e) => setQ(e.target.value)} />
     <h3>Where things were</h3>
     {things.length ? <ul className="list">{things.map((s) => (
